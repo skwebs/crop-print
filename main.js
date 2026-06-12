@@ -1,317 +1,309 @@
-
 "use strict";
-document.addEventListener("DOMContentLoaded", function () {
-    const _ = (e) => document.querySelector(e);
 
-    const cropButton = _("#cropButton");
-    const imageForCrop = _("#imageForCrop");
-    const reCropButton = _("#reCropButton");
-    const cropImageWrapper = _("#cropImageWrapper");
-    const outputCanvas = _("#outputCanvas");
-    const imageRotateSlider = _("#imageRotateSlider");
-    const cropGroup = _("#cropGroup");
-    const canvasToolGroup = _("#canvasToolGroup");
-    const resetAllButton = _("#resetAllButton");
-    const resetRotateButton = _("#resetRotateButton")
+/**
+ * Crop & Print - Main Application Logic
+ * Refactored for better maintainability and performance.
+ */
 
-
-    resetAllButton.addEventListener("click", function () {
-        if (cropper) {
-            cropper.reset();
-            imageRotateSlider.value = 0;
+const App = {
+    // --- Configuration & State ---
+    state: {
+        isImageLoaded: false,
+        imageUrl: null,
+        originalMimeType: 'image/png',
+        cropper: null,
+        croppedCanvas: null,
+        outputCanvasBlob: null,
+        
+        // Target dimensions for a single cropped image
+        targetWidth: 360,
+        targetHeight: 450,
+        
+        // Grid configuration
+        numRows: 1,
+        numCols: 6,
+        backgroundColor: "#008080",
+        isLandscape: false,
+        paperSizeKey: 'A4',
+        gap: 40,
+        
+        // Constants
+        photoResolution: 300,
+        screenResolution: 96,
+        paperSizes: {
+            A4: { width: 2480, height: 3505 },
+            _4x6: { width: 1200, height: 1800 },
+            _5x7: { width: 1500, height: 2100 },
         }
-    })
+    },
 
-    let originalImageMimeType = null;
-    let isImageLoaded = false;
-    let cropper = null;
-    let croppedCanvas = null;
+    // --- DOM Elements ---
+    el: {},
 
-    let targetImageWidth = 360;
-    let targetImageHeight = 450;
+    init() {
+        this.cacheElements();
+        this.bindEvents();
+        this.initDefaults();
+    },
 
-    // Handle image input change event
-    _("#imageInput").addEventListener("change", handleImage);
+    cacheElements() {
+        const _ = (s) => document.querySelector(s);
+        this.el = {
+            imageInput: _("#imageInput"),
+            imageForCrop: _("#imageForCrop"),
+            cropButton: _("#cropButton"),
+            reCropButton: _("#reCropButton"),
+            resetAllButton: _("#resetAllButton"),
+            resetRotateButton: _("#resetRotateButton"),
+            downloadButton: _("#downloadImageButton"),
+            
+            cropImageWrapper: _("#cropImageWrapper"),
+            cropGroup: _("#cropGroup"),
+            canvasToolGroup: _("#canvasToolGroup"),
+            
+            rotateSlider: _("#imageRotateSlider"),
+            rowsSelect: _("#rowsSelect"),
+            colsSelect: _("#colsSelect"),
+            paperSelect: _("#paperSelect"),
+            bgColorInput: _("#backgroundColorInput"),
+            isLandscapeCheckbox: _("#isLandscape"),
+            
+            outputCanvas: _("#outputCanvas"),
+        };
+        this.ctx = this.el.outputCanvas.getContext("2d");
+    },
 
-    reCropButton.addEventListener("click", function () {
-        enableCropDisableCanvasTools(true);
-    });
+    bindEvents() {
+        // Image Loading
+        this.el.imageInput.addEventListener("change", (e) => this.handleImageUpload(e));
 
-    imageRotateSlider.addEventListener("input", function (e) {
-        if (cropper) {
-            const rotateAngle = e.target.value;
-            cropper.rotateTo(rotateAngle);
-        }
-    });
+        // Cropping Actions
+        this.el.cropButton.addEventListener("click", () => this.cropImage());
+        this.el.reCropButton.addEventListener("click", () => this.toggleView(true));
+        
+        // Transformations
+        this.el.rotateSlider.addEventListener("input", (e) => this.handleRotate(e.target.value));
+        this.el.resetRotateButton.addEventListener("click", () => this.resetRotate());
+        this.el.resetAllButton.addEventListener("click", () => this.resetAll());
+        
+        _("#flipHorizontallyButton").addEventListener("click", () => this.flip('x'));
+        _("#flipVerticallyButton").addEventListener("click", () => this.flip('y'));
 
-    resetRotateButton.addEventListener("click", function (e) {
-        if (cropper) {
-            const rotateAngle = 0;
-            cropper.rotateTo(rotateAngle);
-            imageRotateSlider.value = 0;
-        }
-        console.log(this.disabled = true)
-        // const r = imageForCrop.getImageData();
-        // console.log(r)
-    });
+        // Grid Controls
+        this.el.rowsSelect.addEventListener("change", (e) => {
+            this.state.numRows = parseInt(e.target.value, 10);
+            this.renderGrid();
+        });
+        this.el.colsSelect.addEventListener("change", (e) => {
+            this.state.numCols = parseInt(e.target.value, 10);
+            this.renderGrid();
+        });
+        this.el.paperSelect.addEventListener("change", (e) => this.handlePaperSizeChange(e.target.value));
+        this.el.bgColorInput.addEventListener("input", (e) => {
+            this.state.backgroundColor = e.target.value;
+            this.renderGrid();
+        });
+        this.el.isLandscapeCheckbox.addEventListener("change", (e) => {
+            this.state.isLandscape = e.target.checked;
+            this.updateCanvasOrientation();
+        });
 
-    let flipX = 1;
-    const flipHorizontallyButton = _("#flipHorizontallyButton");
-    flipHorizontallyButton.addEventListener("click", function () {
-        flipX = flipX !== 1 ? 1 : -1;
+        // Export
+        this.el.downloadButton.addEventListener("click", () => this.downloadResult());
+    },
 
-        if (cropper) {
-            cropper.scaleX(flipX)
-            console.log("cropper")
-        }
-    });
+    initDefaults() {
+        this.state.numRows = parseInt(this.el.rowsSelect.value, 10) || 1;
+        this.state.numCols = parseInt(this.el.colsSelect.value, 10) || 6;
+        this.state.backgroundColor = this.el.bgColorInput.value;
+        this.updateCanvasOrientation();
+    },
 
-    let flipY = 1;
-    const flipVerticallyButton = _("#flipVerticallyButton");
-    flipVerticallyButton.addEventListener("click", function () {
-        flipY = flipY !== 1 ? 1 : -1;
+    // --- Core Logic ---
 
-        if (cropper) {
-            cropper.scaleY(flipY)
-            console.log("cropper")
-        }
-    });
-
-    cropButton.addEventListener("click", cropImage);
-
-    // detect upload image
-    let imageUrl = null;
-    function handleImage(event) {
+    handleImageUpload(event) {
         const file = event.target.files[0];
-        if (file) {
-            if (imageUrl) {
-                URL.revokeObjectURL(imageUrl);
-                imageUrl = null;
-            }
-            originalImageMimeType = file.type;
-            // image onload
-            imageForCrop.onload = function () {
-                isImageLoaded = true;
-                // console.log("image loaded");
-                initCropper();
-                // cropImageWrapper.style.display = "block";
-                enableCropDisableCanvasTools(true);
-                // console.log("imageForCrop.onload")
-            };
-            imageUrl = URL.createObjectURL(file)
-            imageForCrop.src = imageUrl;
-        }
-    }
+        if (!file || !file.type.startsWith('image/')) return;
 
-    // initialisation of cropper
-    function initCropper() {
-        if (cropper) {
-            destroyCrooper();
+        if (this.state.imageUrl) {
+            URL.revokeObjectURL(this.state.imageUrl);
         }
 
-        cropper = new Cropper(imageForCrop, {
+        this.state.originalMimeType = file.type;
+        this.state.imageUrl = URL.createObjectURL(file);
+        
+        this.el.imageForCrop.onload = () => {
+            this.state.isImageLoaded = true;
+            this.initCropper();
+            this.toggleView(true);
+        };
+        this.el.imageForCrop.src = this.state.imageUrl;
+    },
+
+    initCropper() {
+        if (this.state.cropper) {
+            this.state.cropper.destroy();
+        }
+
+        this.state.cropper = new Cropper(this.el.imageForCrop, {
             viewMode: 3,
             dragMode: "move",
             aspectRatio: 4 / 5,
             autoCropArea: 1,
-            restore: !1,
-            modal: !1,
-            highlight: !1,
-            cropBoxMovable: !1,
-            cropBoxResizable: !1,
-            toggleDragModeOnDblclick: !1,
-            ready() {
-                cropImageWrapper.style.visibility = "visible";
+            restore: false,
+            modal: false,
+            highlight: false,
+            cropBoxMovable: false,
+            cropBoxResizable: false,
+            toggleDragModeOnDblclick: false,
+            ready: () => {
+                this.el.cropImageWrapper.style.visibility = "visible";
             },
-            crop(event) {
-                if (event.detail.rotate != 0) {
-                    resetRotateButton.disabled = false
-                }
-
+            crop: (event) => {
+                this.el.resetRotateButton.disabled = event.detail.rotate === 0;
             },
         });
-    }
+    },
 
-    function destroyCrooper() {
-        cropper.destroy();
-        cropper = null;
-    }
+    cropImage() {
+        if (!this.state.cropper) return;
 
-    function cropImage() {
-        if (cropper) {
-            croppedCanvas = cropper.getCroppedCanvas({
-                width: targetImageWidth,
-                height: targetImageHeight,
-            });
+        this.state.croppedCanvas = this.state.cropper.getCroppedCanvas({
+            width: this.state.targetWidth,
+            height: this.state.targetHeight,
+        });
 
-            if (croppedCanvas !== null) {
-                // enable tools
-                enableCropDisableCanvasTools(false);
-                drawImageGrid();
+        if (this.state.croppedCanvas) {
+            this.toggleView(false);
+            this.renderGrid();
+        }
+    },
+
+    renderGrid() {
+        if (!this.state.isImageLoaded || !this.state.croppedCanvas) return;
+
+        const { width, height } = this.el.outputCanvas;
+        const { numRows, numCols, targetWidth, targetHeight, gap, backgroundColor } = this.state;
+        const margin = gap / 2;
+
+        // Clear and fill background
+        this.ctx.fillStyle = "white";
+        this.ctx.fillRect(0, 0, width, height);
+
+        for (let row = 0; row < numRows; row++) {
+            for (let col = 0; col < numCols; col++) {
+                const x = col * (targetWidth + gap) + margin;
+                const y = row * (targetHeight + gap) + margin;
+
+                // Safety check to not draw outside canvas
+                if (x + targetWidth > width || y + targetHeight > height) continue;
+
+                // Background color for the image slot (acting as border/background)
+                this.ctx.fillStyle = backgroundColor;
+                this.ctx.fillRect(x, y, targetWidth, targetHeight);
+
+                // Draw the cropped image
+                this.ctx.drawImage(this.state.croppedCanvas, x, y, targetWidth, targetHeight);
+
+                // Stroke border
+                this.ctx.strokeStyle = "black";
+                this.ctx.lineWidth = 5;
+                this.ctx.strokeRect(x, y, targetWidth, targetHeight);
             }
         }
-    }
 
-    function enableCropDisableCanvasTools(statusTrue) {
-        // document
-        //     .querySelectorAll("#canvasToolGroup>*")
-        //     .forEach((el) => (el.disabled = statusTrue));
-        // cropButton.disabled = !statusTrue;
-        // flipHorizontallyButton.disabled = !statusTrue
-        // isLandscape.disabled = statusTrue
-        // reCropButton.disabled = statusTrue;
-        cropImageWrapper.style.display = statusTrue ? "block" : "none";
-        cropGroup.style.display = statusTrue ? "block" : "none";
-        outputCanvas.style.display = statusTrue ? "none" : "block";
-        canvasToolGroup.style.display = statusTrue ? "none" : "block";
-        // imageRotateSlider.disabled = !statusTrue;
-    }
+        // Prepare blob for download
+        this.el.outputCanvas.toBlob((blob) => {
+            this.state.outputCanvasBlob = blob;
+        }, this.state.originalMimeType);
+    },
 
+    // --- UI State Helpers ---
 
+    toggleView(isCropping) {
+        const display = (el, show) => el.style.display = show ? "block" : "none";
+        
+        display(this.el.cropImageWrapper, isCropping);
+        display(this.el.cropGroup, isCropping);
+        display(this.el.outputCanvas, !isCropping);
+        display(this.el.canvasToolGroup, !isCropping);
+    },
 
+    updateCanvasOrientation() {
+        const paper = this.state.paperSizes[this.state.paperSizeKey];
+        const isLandscape = this.state.isLandscape;
+        const scaleFactor = this.state.photoResolution / this.state.screenResolution;
 
-    // =========================== Grid Image Section =====================================================================
-    const rowsSelect = _("#rowsSelect");
-    const colsSelect = _("#colsSelect");
-    const isLandscape = _("#isLandscape");
-    isLandscape.addEventListener("click", changeCanvasOrientation);
-    const paperSelect = _("#paperSelect");
-    paperSelect.addEventListener("change", changePaperSize);
+        const width = isLandscape ? paper.height : paper.width;
+        const height = isLandscape ? paper.width : paper.height;
 
-    // Handle background color input change event
-    _("#backgroundColorInput").addEventListener("input", setBackgroundColor);
-    // Handle rows select change event
-    rowsSelect.addEventListener("change", updateGrid);
-    // Handle columns select change event
-    colsSelect.addEventListener("change", updateGrid);
-    // Handle download button click
-    const downloadImageButton = _("#downloadImageButton");
+        this.el.outputCanvas.width = width;
+        this.el.outputCanvas.height = height;
+        this.el.outputCanvas.style.maxWidth = `${width / scaleFactor}px`;
 
-    downloadImageButton.addEventListener("click", downloadCanvas);
+        // Update UI feedback for orientation
+        const label = this.el.isLandscapeCheckbox.parentElement;
+        label.style.color = isLandscape ? "white" : "black";
+        label.style.backgroundColor = isLandscape ? "darkgreen" : "#eee";
 
-    let backgroundColor = "#008080"; // Default background color (white)
-    // get from user
-    let numRows = parseInt(rowsSelect.value, 10) || 1; // Default number of rows
-    let numCols = parseInt(colsSelect.value, 10) || 6; // Default number of columns
+        if (this.state.croppedCanvas) this.renderGrid();
+    },
 
-    let outputCanvasImageBlob = null;
+    // --- Actions ---
 
+    handleRotate(value) {
+        if (this.state.cropper) {
+            this.state.cropper.rotateTo(value);
+        }
+    },
 
-    const photoResolution = 300;
-    const screenResolution = 96;
-    const scaleFactor = photoResolution / 96;
+    resetRotate() {
+        if (this.state.cropper) {
+            this.state.cropper.rotateTo(0);
+            this.el.rotateSlider.value = 0;
+            this.el.resetRotateButton.disabled = true;
+        }
+    },
 
-    const paperSizes = {
-        A4: { width: 2480, height: 3505 },
-        _4x6: { width: 1200, height: 1800 },
-        _5x7: { width: 1500, height: 2100 },
-    };
-    let paperSize = paperSizes["A4"];
+    resetAll() {
+        if (this.state.cropper) {
+            this.state.cropper.reset();
+            this.el.rotateSlider.value = 0;
+            this.el.resetRotateButton.disabled = true;
+        }
+    },
 
-    function changePaperSize(e) {
-        paperSize = paperSizes[paperSelect.value];
-        // console.log(paperSize);
-        changeCanvasOrientation();
-        drawImageGrid();
-    }
-
-    const ctx = outputCanvas.getContext("2d");
-    // default set canvas size
-    outputCanvas.width = paperSizes.A4.width;
-    outputCanvas.height = paperSizes.A4.height;
-    outputCanvas.style.maxWidth = `${paperSize.width / scaleFactor}px`;
-
-    function changeCanvasOrientation(e) {
-        // console.log(scaleFactor);
-        // console.log(paperSize.height / scaleFactor);
-        if (isLandscape.checked) {
-            isLandscape.parentElement.style.color = "white";
-            isLandscape.parentElement.style.backgroundColor = "darkgreen";
-            outputCanvas.width = paperSize.height;
-            outputCanvas.height = paperSize.width;
-            // set screen max size
-            outputCanvas.style.maxWidth = `${paperSize.height / scaleFactor}px`;
-            // outputCanvas.style.maxHeight = paperSize.width / scaleFactor;
+    flip(direction) {
+        if (!this.state.cropper) return;
+        const data = this.state.cropper.getData();
+        if (direction === 'x') {
+            this.state.cropper.scaleX(data.scaleX === 1 ? -1 : 1);
         } else {
-            isLandscape.parentElement.style.color = "black";
-            isLandscape.parentElement.style.backgroundColor = "#eee";
-            outputCanvas.width = paperSize.width;
-            outputCanvas.height = paperSize.height;
-            // set screen max size
-            outputCanvas.style.maxWidth = `${paperSize.width / scaleFactor}px`;
-            // outputCanvas.style.maxHeight = paperSize.height / scaleFactor;
-        };
-        drawImageGrid();
-    }
-
-    // set internally
-    let gap = 40; // Adjust gap as needed
-    const margin = gap / 2;
-
-    // outputCanvas grid
-    function drawImageGrid() {
-        if (isImageLoaded) {
-            // set background colour white
-            ctx.fillStyle = "white";
-            ctx.fillRect(0, 0, outputCanvas.width, outputCanvas.height);
-            // arrange image in rows by for loop
-            for (let row = 0; row < numRows; row++) {
-                // arrange image in columns by for loop
-                for (let col = 0; col < numCols; col++) {
-                    const x = col * (targetImageWidth + gap) + margin; // Adjusted x position
-                    const y = row * (targetImageHeight + gap) + margin; // Adjusted y position
-
-                    // for maintain original image ratio
-                    // const y = row * (img.height / img.width * targetImageWidth + gap) + margin; // Adjusted y position
-
-                    ctx.fillStyle = backgroundColor;
-                    ctx.fillRect(x, y, targetImageWidth, targetImageHeight);
-
-                    ctx.strokeStyle = "black";
-                    ctx.lineWidth = 5;
-
-                    ctx.drawImage(
-                        croppedCanvas, x, y, targetImageWidth, targetImageHeight
-                    );
-
-                    ctx.strokeRect(x, y, targetImageWidth, targetImageHeight); // Stroke around the image
-                }
-            }
+            this.state.cropper.scaleY(data.scaleY === 1 ? -1 : 1);
         }
+    },
 
-        // Store outputCanvas image as Blob
-        outputCanvas.toBlob(function (blob) {
-            outputCanvasImageBlob = blob;
-        }, originalImageMimeType); // Pass original image MIME type
+    handlePaperSizeChange(key) {
+        this.state.paperSizeKey = key;
+        this.updateCanvasOrientation();
+    },
+
+    downloadResult() {
+        if (!this.state.outputCanvasBlob) return;
+        
+        const timestamp = Date.now();
+        const ext = this.state.originalMimeType.split('/')[1] || 'png';
+        const fileName = `PhotoGrid_${timestamp}.${ext}`;
+        
+        const link = document.createElement("a");
+        link.download = fileName;
+        link.href = URL.createObjectURL(this.state.outputCanvasBlob);
+        link.click();
+        
+        // Clean up
+        setTimeout(() => URL.revokeObjectURL(link.href), 100);
     }
+};
 
-
-    function setBackgroundColor(event) {
-        backgroundColor = event.target.value;
-        ctx.clearRect(0, 0, outputCanvas.width, outputCanvas.height);
-        drawImageGrid();
-    }
-
-    function updateGrid() {
-        numRows = parseInt(rowsSelect.value, 10);
-        numCols = parseInt(colsSelect.value, 10);
-        ctx.clearRect(0, 0, outputCanvas.width, outputCanvas.height);
-        drawImageGrid();
-    }
-
-    function downloadCanvas() {
-        if (outputCanvasImageBlob) {
-            const timestamp = new Date().getTime();
-            const fileName = `IMG_${timestamp}.png`;
-            const link = document.createElement("a");
-            link.download = fileName;
-            link.href = URL.createObjectURL(outputCanvasImageBlob);
-            link.click();
-        }
-    }
-
-    setBackgroundColor({ target: { value: backgroundColor } });
-
-
-})
+document.addEventListener("DOMContentLoaded", () => App.init());
 
